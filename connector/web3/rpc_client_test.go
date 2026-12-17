@@ -2,6 +2,7 @@ package web3
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -255,4 +256,33 @@ func TestIsRetryableRPCError(t *testing.T) {
 	require.True(t, isRetryableRPCError(io.ErrUnexpectedEOF))
 	require.False(t, isRetryableRPCError(context.Canceled))
 	require.False(t, isRetryableRPCError(errors.New("execution reverted")))
+}
+
+// TestRPCTransportTLSIsHTTP1Only negotiates against an h2-enabled TLS server with
+// the transport's own TLS config (only the server's certificate added), after
+// http.DefaultTransport has been used, as it is in the running process. A
+// transport that still offers h2 in ALPN fails here with a malformed response.
+func TestRPCTransportTLSIsHTTP1Only(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(r.Proto))
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	if resp, err := http.Get(srv.URL); err == nil {
+		resp.Body.Close()
+	}
+	tr := newRPCTransport()
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	tr.TLSClientConfig.RootCAs = pool
+	resp, err := (&http.Client{Transport: tr}).Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.ProtoMajor != 1 {
+		t.Fatalf("protocol %s, want HTTP/1.1", resp.Proto)
+	}
 }

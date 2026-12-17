@@ -2,6 +2,7 @@ package web3
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -94,6 +95,16 @@ func newRPCTransport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Protocols = new(http.Protocols)
 	t.Protocols.SetHTTP1(true)
+	// Protocols alone isn't enough: the clone keeps ForceAttemptHTTP2, so TLS still
+	// offers "h2" in ALPN, Cloudflare (rpc.dimo.org) picks it, and the HTTP/1.1
+	// transport then reads HTTP/2 frames ("malformed HTTP response"). Offer only
+	// http/1.1 in the handshake.
+	t.ForceAttemptHTTP2 = false
+	t.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	if t.TLSClientConfig == nil {
+		t.TLSClientConfig = &tls.Config{}
+	}
+	t.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	t.IdleConnTimeout = rpcIdleConnTimeout
 	t.MaxIdleConnsPerHost = rpcMaxIdleConnsPerHost
 	return t
