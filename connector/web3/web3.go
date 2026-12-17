@@ -2,6 +2,7 @@
 package web3
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +13,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/ethclient"
 
 	"github.com/dexidp/dex/connector"
 )
@@ -120,7 +120,11 @@ func (c *web3Connector) VerifyERC1271Signature(contractAddress common.Address, h
 		return identity, fmt.Errorf("error occurred completing login %w", err)
 	}
 
-	result, err := ct.IsValidSignature(nil, msgHash, signature)
+	// Bound every RPC call this verification makes (eth_call, and eth_getCode when
+	// the call returns nothing), retries included.
+	ctx, cancel := context.WithTimeout(context.Background(), loginRPCBudget)
+	defer cancel()
+	result, err := ct.IsValidSignature(&bind.CallOpts{Context: ctx}, msgHash, signature)
 	if err != nil {
 		return identity, fmt.Errorf("error occurred completing login %w", err)
 	}
@@ -170,5 +174,5 @@ func recoverSigner(hash []byte, signature []byte) (common.Address, bool) {
 }
 
 func createEthClient(rpcURL string) (bind.ContractBackend, error) {
-	return ethclient.Dial(rpcURL)
+	return dialRPC(rpcURL)
 }
