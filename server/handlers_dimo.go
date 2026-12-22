@@ -139,6 +139,7 @@ func (s *Server) handleChallenge(w http.ResponseWriter, r *http.Request) {
 	mixAddr, err := common.NewMixedcaseAddressFromString(nonceReq.Address)
 	if err != nil {
 		s.renderErrorJSON(w, http.StatusBadRequest, fmt.Sprintf("Invalid Ethereum address %s.", nonceReq.Address))
+		return
 	}
 	if !mixAddr.ValidChecksum() {
 		s.logger.Warn("Incoming address not checksummed", "address", mixAddr.Original())
@@ -154,6 +155,7 @@ func (s *Server) handleChallenge(w http.ResponseWriter, r *http.Request) {
 	u, err := url.Parse(authReq.RedirectURI)
 	if err != nil {
 		s.renderErrorJSON(w, http.StatusBadRequest, "Invalid redirect URI")
+		return
 	}
 
 	nonce, err := generateNonce()
@@ -243,7 +245,9 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 
 	redirectURL, canSkipApproval, err := s.finalizeLogin(r.Context(), identity, authReq, conn)
 	if err != nil {
+		s.logger.ErrorContext(r.Context(), "Failed to finalize login", "error", err)
 		s.renderErrorJSON(w, http.StatusInternalServerError, "Login failure.")
+		return
 	}
 
 	if canSkipApproval {
@@ -299,7 +303,9 @@ func (s *Server) handleVerifyDirect(w http.ResponseWriter, r *http.Request) {
 
 	_, _, err = s.finalizeLogin(r.Context(), identity, authReq, conn)
 	if err != nil {
+		s.logger.ErrorContext(r.Context(), "Failed to finalize login", "error", err)
 		s.renderErrorJSON(w, http.StatusInternalServerError, "Login failure.")
+		return
 	}
 
 	// Need to pick up the changes made by finalizeLogin. This is pretty gross!
@@ -389,7 +395,9 @@ func (s *Server) handleSubmitChallenge(w http.ResponseWriter, r *http.Request) {
 
 	_, _, err = s.finalizeLogin(r.Context(), identity, authReq, conn)
 	if err != nil {
+		s.logger.ErrorContext(r.Context(), "Failed to finalize login", "error", err)
 		s.renderErrorJSON(w, http.StatusInternalServerError, "Login failure.")
+		return
 	}
 
 	// Need to pick up the changes made by finalizeLogin. This is pretty gross!
