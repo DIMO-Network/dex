@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -504,6 +505,74 @@ func TestWeb3ChallengeReportsStorageFailure(t *testing.T) {
 
 	status, body := postJSON(t, httpServer.URL+"/auth/web3/challenge", map[string]string{"address": testLicense, "state": generateChallenge(t, httpServer.URL)})
 	require.Equal(t, http.StatusInternalServerError, status, string(body))
+}
+
+// failingFinalize lets a login start, then fails the update that records its identity.
+type failingFinalize struct {
+	storage.Storage
+	fail  *atomic.Bool
+	codes *atomic.Int32
+}
+
+func (f failingFinalize) UpdateAuthRequest(ctx context.Context, id string, updater func(storage.AuthRequest) (storage.AuthRequest, error)) error {
+	if f.fail.Load() {
+		return errors.New("database down")
+	}
+	return f.Storage.UpdateAuthRequest(ctx, id, updater)
+}
+
+func (f failingFinalize) CreateAuthCode(ctx context.Context, c storage.AuthCode) error {
+	f.codes.Add(1)
+	return f.Storage.CreateAuthCode(ctx, c)
+}
+
+// A login whose identity couldn't be saved must end there: one error, no code, no token.
+func TestWeb3LoginStopsWhenFinalizeFails(t *testing.T) {
+	registerWeb3Stub(t)
+
+	var fail atomic.Bool
+	var codes atomic.Int32
+	httpServer, s := newTestServer(t, func(c *Config) {
+		c.Storage = failingFinalize{c.Storage, &fail, &codes}
+	})
+	defer httpServer.Close()
+	createWeb3Stub(t, s, "web3")
+	require.NoError(t, s.storage.CreateClient(t.Context(), storage.Client{ID: testLicense, RedirectURIs: []string{testDomain}, Public: true}))
+
+	signed := func(path string) func(*testing.T, string) (int, []byte) {
+		return func(t *testing.T, state string) (int, []byte) {
+			return postJSON(t, httpServer.URL+path, map[string]string{"signed": "0x00", "state": state})
+		}
+	}
+	for name, login := range map[string]func(*testing.T, string) (int, []byte){
+		"verify":        signed("/auth/web3/verify"),
+		"verify_direct": signed("/auth/web3/verify_direct"),
+		"submit_challenge": func(t *testing.T, state string) (int, []byte) {
+			resp, err := http.PostForm(httpServer.URL+"/auth/web3/submit_challenge", url.Values{
+				"client_id":  {testLicense},
+				"domain":     {testDomain},
+				"grant_type": {"authorization_code"},
+				"state":      {state},
+				"signature":  {"0x00"},
+			})
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			return resp.StatusCode, body
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := generateChallenge(t, httpServer.URL)
+			fail.Store(true)
+			defer fail.Store(false)
+
+			status, body := login(t, state)
+			require.Equal(t, http.StatusInternalServerError, status, string(body))
+			require.JSONEq(t, `{"status":500,"message":"Login failure."}`, string(body))
+			require.Zero(t, codes.Load(), "no auth code should be issued")
+		})
+	}
 }
 
 func TestWeb3ChallengeResponsesAreJSON(t *testing.T) {
