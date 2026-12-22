@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"github.com/dexidp/dex/storage"
 	"github.com/stretchr/testify/assert"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -162,4 +163,24 @@ func TestGetDeveloperClient(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A database failure must not look like a successfully loaded, empty client, nor
+// fall through to the developer license lookup.
+func TestGetClientReturnsDatabaseError(t *testing.T) {
+	var lookups int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		lookups++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	t.Setenv("IDENTITY_API_URL", srv.URL)
+
+	c, err := (&SQLite3{File: ":memory:"}).open(slog.New(slog.DiscardHandler))
+	assert.NoError(t, err)
+	assert.NoError(t, c.Close())
+
+	_, err = c.GetClient("some-client")
+	assert.ErrorContains(t, err, "get client")
+	assert.Zero(t, lookups)
 }

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/dexidp/dex/storage"
 )
 
@@ -281,12 +283,20 @@ func TestDeviceCallback(t *testing.T) {
 			expectedResponseCode: http.StatusBadRequest,
 		},
 		{
-			testName:     "Bad Device Request Client",
-			values:       baseFormValues,
-			testAuthCode: baseAuthCode,
+			testName: "Bad Device Request Client",
+			values:   baseFormValues,
+			testAuthCode: storage.AuthCode{
+				ID:          "somecode",
+				ClientID:    "unknownclient",
+				RedirectURI: deviceCallbackURI,
+				Scopes:      []string{"openid", "profile", "email"},
+				ConnectorID: "mock",
+				Expiry:      now().Add(5 * time.Minute),
+			},
 			testDeviceRequest: storage.DeviceRequest{
 				UserCode:   "XXXX-XXXX",
 				DeviceCode: "devicecode",
+				ClientID:   "unknownclient",
 				Scopes:     []string{"openid", "profile", "email"},
 				Expiry:     now().Add(5 * time.Minute),
 			},
@@ -299,6 +309,7 @@ func TestDeviceCallback(t *testing.T) {
 			testDeviceRequest: storage.DeviceRequest{
 				UserCode:     "XXXX-XXXX",
 				DeviceCode:   "devicecode",
+				ClientID:     "testclient",
 				ClientSecret: "foobar",
 				Scopes:       []string{"openid", "profile", "email"},
 				Expiry:       now().Add(5 * time.Minute),
@@ -411,6 +422,68 @@ func TestDeviceCallback(t *testing.T) {
 				if string(result) != tc.expectedServerResponse {
 					t.Errorf("%s: Unexpected Response.  Expected %q got %q", tc.testName, tc.expectedServerResponse, result)
 				}
+			}
+		})
+	}
+}
+
+// An auth code may only be redeemed through the device callback if it was issued
+// to the same client as the device request, for the device callback redirect.
+func TestDeviceCallbackAuthCodeBinding(t *testing.T) {
+	tests := []struct {
+		name         string
+		codeClientID string
+		redirectURI  string
+		wantCode     int
+		wantStatus   string
+	}{
+		{"matching client and redirect", "device-client", deviceCallbackURI, http.StatusOK, deviceTokenComplete},
+		{"redirect with issuer path", "device-client", "/non-root-path" + deviceCallbackURI, http.StatusOK, deviceTokenComplete},
+		{"code from another client", "other-client", deviceCallbackURI, http.StatusBadRequest, deviceTokenPending},
+		{"code for another redirect", "device-client", "https://app.example.com/callback", http.StatusBadRequest, deviceTokenPending},
+		{"device callback only in query", "device-client", "https://app.example.com/cb?x=" + deviceCallbackURI, http.StatusBadRequest, deviceTokenPending},
+		{"unparseable redirect", "device-client", "://bad" + deviceCallbackURI, http.StatusBadRequest, deviceTokenPending},
+		{"empty redirect", "device-client", "", http.StatusBadRequest, deviceTokenPending},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			httpServer, s := newTestServer(ctx, t, nil)
+			defer httpServer.Close()
+
+			expiry := time.Now().Add(5 * time.Minute)
+			for _, id := range []string{"device-client", "other-client"} {
+				require.NoError(t, s.storage.CreateClient(ctx, storage.Client{ID: id, Public: true}))
+			}
+			require.NoError(t, s.storage.CreateAuthCode(ctx, storage.AuthCode{
+				ID:          "somecode",
+				ClientID:    tc.codeClientID,
+				RedirectURI: tc.redirectURI,
+				ConnectorID: "mock",
+				Scopes:      []string{"openid", "email"},
+				// The device callback has no verifier to check, so PKCE can't be what saves us.
+				PKCE:   storage.PKCE{CodeChallenge: "challenge", CodeChallengeMethod: codeChallengeMethodS256},
+				Expiry: expiry,
+			}))
+			require.NoError(t, s.storage.CreateDeviceRequest(ctx, storage.DeviceRequest{
+				UserCode: "XXXX-XXXX", DeviceCode: "devicecode", ClientID: "device-client",
+				Scopes: []string{"openid", "email"}, Expiry: expiry,
+			}))
+			require.NoError(t, s.storage.CreateDeviceToken(ctx, storage.DeviceToken{
+				DeviceCode: "devicecode", Status: deviceTokenPending, Expiry: expiry,
+			}))
+
+			rr := httptest.NewRecorder()
+			s.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/device/callback?state=XXXX-XXXX&code=somecode", nil))
+			require.Equal(t, tc.wantCode, rr.Code)
+
+			token, err := s.storage.GetDeviceToken("devicecode")
+			require.NoError(t, err)
+			require.Equal(t, tc.wantStatus, token.Status)
+			if tc.wantStatus == deviceTokenPending {
+				require.Empty(t, token.Token)
+				_, err := s.storage.GetAuthCode("somecode")
+				require.NoError(t, err, "a rejected code should not be consumed")
 			}
 		})
 	}

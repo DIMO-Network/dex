@@ -693,7 +693,7 @@ func getClient(q querier, id string) (storage.Client, error) {
 	if err == storage.ErrNotFound {
 		return getDeveloperClient(id)
 	}
-	return client, nil
+	return client, err
 }
 
 func (c *conn) GetClient(id string) (storage.Client, error) {
