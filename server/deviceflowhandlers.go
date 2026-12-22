@@ -322,6 +322,20 @@ func (s *Server) handleDeviceCallback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		// The auth code must have been issued to this device request's client, for the
+		// device callback. Otherwise a code minted for one client could be redeemed for
+		// a token for another, skipping that code's redirect URI and PKCE checks. Compare
+		// the parsed path, so that a query string can't spoof the callback. Same check as
+		// upstream dex.
+		redirectURL, err := url.Parse(authCode.RedirectURI)
+		validRedirect := err == nil && strings.HasSuffix(redirectURL.Path, deviceCallbackURI)
+		if authCode.ClientID != deviceReq.ClientID || !validRedirect {
+			s.logger.ErrorContext(r.Context(), "device callback: auth code does not match the device request",
+				"auth_code_client_id", authCode.ClientID, "device_client_id", deviceReq.ClientID)
+			s.renderError(r, w, http.StatusBadRequest, "Invalid or expired auth code.")
+			return
+		}
+
 		client, err := s.storage.GetClient(deviceReq.ClientID)
 		if err != nil {
 			if err != storage.ErrNotFound {
