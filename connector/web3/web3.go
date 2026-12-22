@@ -7,14 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"github.com/ethereum/go-ethereum/accounts"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/ethclient"
 
 	"github.com/dexidp/dex/connector"
 )
@@ -44,9 +42,6 @@ type web3Connector struct {
 }
 
 var erc1271magicValue = [4]byte{0x16, 0x26, 0xba, 0x7e}
-
-// rpcTimeout bounds the chain calls of one ERC-1271 check.
-const rpcTimeout = 10 * time.Second
 
 // https://gist.github.com/dcb9/385631846097e1f59e3cba3b1d42f3ed#file-eth_sign_verify-go
 func (c *web3Connector) Verify(address, msg, signedMsg string) (connector.Identity, error) {
@@ -119,7 +114,8 @@ func (c *web3Connector) VerifyERC1271Signature(contractAddress common.Address, h
 		return identity, fmt.Errorf("error occurred completing login %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+	// Bound every RPC call this verification makes, retries included.
+	ctx, cancel := context.WithTimeout(context.Background(), loginRPCBudget)
 	defer cancel()
 
 	result, err := ct.IsValidSignature(&bind.CallOpts{Context: ctx}, msgHash, signature)
@@ -184,5 +180,5 @@ func recoverSigner(hash []byte, signature []byte) (common.Address, bool) {
 }
 
 func createEthClient(rpcURL string) (bind.ContractBackend, error) {
-	return ethclient.Dial(rpcURL)
+	return dialRPC(rpcURL)
 }
