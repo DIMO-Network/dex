@@ -48,6 +48,7 @@ import (
 	"github.com/dexidp/dex/server/signer"
 	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
+	"github.com/dexidp/dex/storage/devlicense"
 )
 
 type serveOptions struct {
@@ -220,6 +221,8 @@ func runServe(options serveOptions) error {
 	defer s.Close()
 
 	logger.Info("config storage", "storage_type", c.Storage.Type)
+
+	s = devlicense.WithClients(s)
 
 	if len(c.StaticClients) > 0 {
 		for i, client := range c.StaticClients {
