@@ -507,6 +507,39 @@ func TestWeb3ChallengeReportsStorageFailure(t *testing.T) {
 	require.Equal(t, http.StatusInternalServerError, status, string(body))
 }
 
+// An init request has no challenge yet, so there is nothing a signature could prove. The stub
+// connector accepts any signature: the handlers have to refuse on their own.
+func TestWeb3LoginNeedsChallenge(t *testing.T) {
+	registerWeb3Stub(t)
+
+	httpServer, s := newTestServer(t, nil)
+	defer httpServer.Close()
+	createWeb3Stub(t, s, "web3")
+	require.NoError(t, s.storage.CreateClient(t.Context(), storage.Client{ID: testLicense, RedirectURIs: []string{testDomain}, Public: true}))
+
+	for _, endpoint := range []string{"verify", "verify_direct"} {
+		t.Run(endpoint, func(t *testing.T) {
+			var initialized struct {
+				State string `json:"state"`
+			}
+			require.NoError(t, json.Unmarshal(postForm(t, httpServer.URL+"/auth/web3/init", url.Values{
+				"client_id":     {testLicense},
+				"redirect_uri":  {testDomain},
+				"scope":         {"openid email"},
+				"response_type": {"code"},
+			}), &initialized))
+
+			status, body := postJSON(t, httpServer.URL+"/auth/web3/"+endpoint, map[string]string{"signed": "0x00", "state": initialized.State})
+			require.Equal(t, http.StatusBadRequest, status, string(body))
+			require.JSONEq(t, `{"status":400,"message":"No challenge was issued for this login."}`, string(body))
+
+			authReq, err := s.storage.GetAuthRequest(t.Context(), initialized.State)
+			require.NoError(t, err)
+			require.False(t, authReq.LoggedIn)
+		})
+	}
+}
+
 // failingFinalize lets a login start, then fails the update that records its identity.
 type failingFinalize struct {
 	storage.Storage

@@ -337,7 +337,10 @@ func (h *Handler) verifySignature(w http.ResponseWriter, r *http.Request, state,
 	}
 
 	var data web3ConnectorData
-	json.Unmarshal(authReq.ConnectorData, &data)
+	if err := json.Unmarshal(authReq.ConnectorData, &data); err != nil || data.Address == "" || data.Nonce == "" {
+		h.renderErrorJSON(w, http.StatusBadRequest, "No challenge was issued for this login.")
+		return storage.AuthRequest{}, false
+	}
 
 	identity, err := w3Conn.Verify(data.Address, data.Nonce, signed)
 	if err != nil {
